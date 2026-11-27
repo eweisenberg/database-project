@@ -1,0 +1,466 @@
+{% extends "base.html" %}
+{% block title %}Appointments Calendar - Health System Management{% endblock %}
+
+{% block content %}
+<style>
+  .calendar-table {
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    width: 100%;
+  }
+  .calendar-time-col {
+    width: 75px;
+    min-width: 75px;
+    max-width: 75px;
+    background-color: #ffffff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #6c757d;
+    text-align: center;
+    vertical-align: middle;
+    border-right: 2px solid #dee2e6;
+  }
+  .calendar-day-col {
+    width: 13.2%;
+    min-width: 125px;
+    vertical-align: top;
+    padding: 3px 4px;
+    border-right: 1px solid #dee2e6;
+    border-bottom: 1px solid #dee2e6;
+    position: relative;
+    height: 52px;
+    transition: background-color 0.15s ease-in-out;
+  }
+  .calendar-row-even td.calendar-day-col {
+    background-color: #ffffff;
+  }
+  .calendar-row-odd td.calendar-day-col {
+    background-color: #f8f9fa;
+  }
+  .calendar-day-col:hover {
+    background-color: #eef2f7 !important;
+    cursor: pointer;
+  }
+  .appt-card {
+    border-radius: 4px;
+    padding: 3px 6px;
+    margin-bottom: 2px;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+    transition: transform 0.1s ease, opacity 0.1s ease;
+  }
+  .appt-card:hover {
+    opacity: 0.9;
+    transform: translateY(-1px);
+  }
+</style>
+
+<!-- Top Title & Search/Filter Controls -->
+<div class="row align-items-center mb-3 g-3">
+  <div class="col-lg-4 col-md-12">
+    <h2 class="fw-bold mb-0 text-dark">{{ header_date_range }}</h2>
+  </div>
+  <div class="col-lg-8 col-md-12">
+    <form method="GET" action="{{ url_for('staff.appointments') }}" class="row g-2 justify-content-lg-end align-items-center">
+      <input type="hidden" name="date" value="{{ selected_date_str }}">
+
+      <!-- Search Patient Input (No emoji, proper capitalization) -->
+      <div class="col-md-5 col-sm-12">
+        <input type="text"
+               name="q"
+               class="form-control form-control-sm"
+               placeholder="Search Patient..."
+               value="{{ current_q }}">
+      </div>
+
+      <!-- Provider Filter Dropdown (Proper capitalization) -->
+      <div class="col-md-3 col-sm-6">
+        <select name="doctor_id" class="form-select form-select-sm" onchange="this.form.submit()">
+          <option value="">Provider: All</option>
+          {% for doc in doctors %}
+            <option value="{{ doc.doctor_id }}" {% if current_doctor_id == doc.doctor_id|string %}selected{% endif %}>
+              {{ doc.name_display }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <!-- Status Filter Dropdown (Proper capitalization) -->
+      <div class="col-md-3 col-sm-6">
+        <select name="status" class="form-select form-select-sm" onchange="this.form.submit()">
+          <option value="">Status: All</option>
+          <option value="scheduled" {% if current_status == 'scheduled' %}selected{% endif %}>Scheduled</option>
+          <option value="attended" {% if current_status == 'attended' %}selected{% endif %}>Attended</option>
+          <option value="no-show" {% if current_status == 'no-show' %}selected{% endif %}>No-Show</option>
+          <option value="cancelled" {% if current_status == 'cancelled' %}selected{% endif %}>Cancelled</option>
+        </select>
+      </div>
+
+      <!-- Submit & Clear Buttons -->
+      <div class="col-auto d-flex gap-1">
+        <button type="submit" class="btn btn-primary btn-sm px-2" title="Search">Go</button>
+        {% if current_q or current_doctor_id or current_status %}
+          <a href="{{ url_for('staff.appointments', date=selected_date_str) }}" class="btn btn-outline-secondary btn-sm" title="Clear Filters">&times;</a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Subheader Bar: Navigation (Left) & Book Walk-in Action (Right) -->
+<div class="card mb-3 border">
+  <div class="card-body p-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <!-- Left Navigation -->
+    <div class="d-flex align-items-center gap-1">
+      <a href="{{ url_for('staff.appointments', date=prev_week_date, q=current_q, doctor_id=current_doctor_id, status=current_status) }}"
+         class="btn btn-outline-secondary btn-sm px-2" title="Previous Week">&larr;</a>
+      <a href="{{ url_for('staff.appointments', date=next_week_date, q=current_q, doctor_id=current_doctor_id, status=current_status) }}"
+         class="btn btn-outline-secondary btn-sm px-2" title="Next Week">&rarr;</a>
+      <a href="{{ url_for('staff.appointments', date=today_date, q=current_q, doctor_id=current_doctor_id, status=current_status) }}"
+         class="btn btn-outline-secondary btn-sm px-3 ms-1">Today</a>
+    </div>
+
+    <!-- Right Action -->
+    <div>
+      <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#walkinModal">
+        + New Walk-in
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Week Schedule Grid: 30-Minute Interval Rows -->
+<div class="card border">
+  <div class="card-body p-0">
+    <div class="table-responsive" style="max-height: 650px; overflow-y: auto;">
+      <table class="table calendar-table mb-0">
+        <!-- Sticky Day Header -->
+        <thead class="sticky-top bg-white" style="z-index: 2; box-shadow: 0 1px 3px rgba(0,0,0,0.08);">
+          <tr>
+            <th class="calendar-time-col py-2"></th>
+            {% for day in week_days %}
+              <th class="text-center py-2 border-bottom border-end {% if day.is_today %}table-primary border-primary{% else %}bg-light{% endif %}"
+                  style="width: 13.2%; min-width: 125px;">
+                <div class="fw-bold {% if day.is_today %}text-primary{% else %}text-dark{% endif %}">
+                  {{ day.day_name }}
+                </div>
+                <div class="small text-muted fw-normal">
+                  {{ day.short_label }}
+                </div>
+              </th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for slot in time_slots %}
+            <tr class="{% if loop.index0 % 2 == 0 %}calendar-row-even{% else %}calendar-row-odd{% endif %}">
+              <!-- Left Time Column: 08:00, 08:30, 09:00, ... -->
+              <td class="calendar-time-col">{{ slot.label }}</td>
+
+              <!-- 7 Day Columns -->
+              {% for day in week_days %}
+                {% set key = (day.date_str, slot.time_short) %}
+                {% set cell_appts = schedule_grid.get(key, []) %}
+                <td class="calendar-day-col"
+                    data-date="{{ day.date_str }}"
+                    data-time="{{ slot.time_short }}"
+                    title="Click open area to book walk-in at {{ slot.label }} on {{ day.day_name }}">
+                  {% for appt in cell_appts %}
+                    <!-- Appointment Block: Scheduled is Yellow (bg-warning text-dark) like Dashboard -->
+                    <div class="appt-card
+                                {% if appt.status == 'attended' %}
+                                  bg-success text-white
+                                {% elif appt.status == 'no-show' %}
+                                  bg-danger text-white
+                                {% elif appt.status == 'cancelled' %}
+                                  bg-secondary text-white
+                                {% else %}
+                                  bg-warning text-dark
+                                {% endif %}"
+                         role="button"
+                         data-bs-toggle="modal"
+                         data-bs-target="#apptDetailsModal"
+                         data-id="{{ appt.appointment_id }}"
+                         data-patient="{{ appt.patient_name }}"
+                         data-patient-id="{{ appt.patient_id }}"
+                         data-doctor="{{ appt.doctor_name }}"
+                         data-practice="{{ appt.practice }}"
+                         data-date="{{ appt.date_formatted }}"
+                         data-time="{{ appt.time_str }}"
+                         data-office="{{ appt.office_display }}"
+                         data-service="{{ appt.service_type }}"
+                         data-reason="{{ appt.reason }}"
+                         data-status="{{ appt.status }}"
+                         onclick="event.stopPropagation();">
+                      <div class="fw-bold text-truncate" style="font-size: 0.85rem;" title="{{ appt.patient_name }}">{{ appt.patient_name }}</div>
+                      <div class="text-truncate" style="font-size: 0.75rem; opacity: 0.85;" title="{{ appt.doctor_short }}">{{ appt.doctor_short }}</div>
+                    </div>
+                  {% endfor %}
+                </td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ================= New Walk-in / Appointment Booking Modal ================= -->
+<div class="modal fade" id="walkinModal" tabindex="-1" aria-labelledby="walkinModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="POST" action="{{ url_for('staff.book_appointment') }}">
+        <input type="hidden" name="redirect_url" value="{{ request.full_path }}">
+
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold" id="walkinModalLabel">Book Appointment / Walk-in</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+
+        <div class="modal-body">
+          <div class="mb-3">
+            <label for="walkinPatient" class="form-label fw-semibold">Patient <span class="text-danger">*</span></label>
+            <select name="patient_id" id="walkinPatient" class="form-select" required>
+              <option value="" disabled selected>Select registered patient...</option>
+              {% for p in patients %}
+                <option value="{{ p.patient_id }}">
+                  {{ p.last_name }}, {{ p.first_name }} ({{ p.phone_number }})
+                </option>
+              {% endfor %}
+            </select>
+            <div class="form-text small text-muted">
+              Don't see the patient? <a href="{{ url_for('staff.new_patient') }}">Register them first</a>.
+            </div>
+          </div>
+
+          <div class="mb-3">
+            <label for="walkinDoctor" class="form-label fw-semibold">Provider <span class="text-danger">*</span></label>
+            <select name="doctor_id" id="walkinDoctor" class="form-select" required>
+              <option value="" disabled selected>Select provider...</option>
+              {% for doc in doctors %}
+                <option value="{{ doc.doctor_id }}">
+                  {{ doc.name_display }} ({{ doc.practice or 'General' }})
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label for="walkinOffice" class="form-label fw-semibold">Office Location <span class="text-danger">*</span></label>
+            <select name="office_id" id="walkinOffice" class="form-select" required>
+              <option value="" disabled selected>Select office location...</option>
+              {% for off in offices %}
+                <option value="{{ off.office_id }}">
+                  {{ off.street_address }}
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label for="walkinService" class="form-label fw-semibold">Visit / Service Type <span class="text-danger">*</span></label>
+            <select name="service_id" id="walkinService" class="form-select" required>
+              <option value="" disabled selected>Select service type...</option>
+              {% for st in service_types %}
+                <option value="{{ st.service_id }}">
+                  {{ st.type }}
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="row g-2 mb-3">
+            <div class="col-sm-6">
+              <label for="walkinDate" class="form-label fw-semibold">Date <span class="text-danger">*</span></label>
+              <input type="date" name="date" id="walkinDate" class="form-control" value="{{ selected_date_str }}" required>
+            </div>
+            <div class="col-sm-6">
+              <label for="walkinTime" class="form-label fw-semibold">Time Slot <span class="text-danger">*</span></label>
+              <select name="time" id="walkinTime" class="form-select" required>
+                {% for slot in slot_options %}
+                  <option value="{{ slot.value }}">{{ slot.label_ampm or slot.label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <div class="mb-2">
+            <label for="walkinReason" class="form-label fw-semibold">Reason for Visit</label>
+            <input type="text" name="reason" id="walkinReason" class="form-control" placeholder="e.g. Walk-in acute visit, routine consultation">
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm px-3 fw-semibold">Book Appointment</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- ================= Appointment Details & Status Update Modal ================= -->
+<div class="modal fade" id="apptDetailsModal" tabindex="-1" aria-labelledby="apptDetailsModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold" id="apptDetailsModalLabel">Appointment Details</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+
+      <div class="modal-body">
+        <div class="mb-3 d-flex justify-content-between align-items-center">
+          <div>
+            <h5 class="fw-bold mb-0 text-dark" id="modalPatientName"></h5>
+            <div class="small text-muted" id="modalPatientId"></div>
+          </div>
+          <div>
+            <span class="badge" id="modalStatusBadge"></span>
+          </div>
+        </div>
+
+        <div class="card bg-light border-0 mb-3">
+          <div class="card-body p-3">
+            <div class="row g-2 small">
+              <div class="col-6">
+                <span class="text-muted">Doctor:</span>
+                <div class="fw-semibold text-dark" id="modalDoctorName"></div>
+              </div>
+              <div class="col-6">
+                <span class="text-muted">Specialty:</span>
+                <div class="fw-semibold text-dark" id="modalDoctorPractice"></div>
+              </div>
+              <div class="col-6">
+                <span class="text-muted">Date & Time:</span>
+                <div class="fw-semibold text-dark" id="modalDateTime"></div>
+              </div>
+              <div class="col-6">
+                <span class="text-muted">Service Type:</span>
+                <div class="fw-semibold text-dark" id="modalServiceType"></div>
+              </div>
+              <div class="col-12">
+                <span class="text-muted">Office Location:</span>
+                <div class="fw-semibold text-dark" id="modalOffice"></div>
+              </div>
+              <div class="col-12">
+                <span class="text-muted">Reason:</span>
+                <div class="fw-semibold text-dark" id="modalReason"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Status Update Actions -->
+        <form method="POST" action="{{ url_for('staff.update_appointment_status') }}" id="statusUpdateForm">
+          <input type="hidden" name="appointment_id" id="modalApptId">
+          <input type="hidden" name="redirect_url" value="{{ request.full_path }}">
+          <input type="hidden" name="status" id="modalNewStatusInput">
+
+          <div class="fw-semibold small text-muted mb-2">Update Appointment Status:</div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-success btn-sm flex-fill" onclick="submitStatus('attended')">
+              &#10004; Mark Attended
+            </button>
+            <button type="button" class="btn btn-outline-danger btn-sm flex-fill" onclick="submitStatus('no-show')">
+              &#10006; Mark No-Show
+            </button>
+            <button type="button" class="btn btn-outline-secondary btn-sm flex-fill" onclick="submitStatus('cancelled')">
+              Cancel Visit
+            </button>
+            <button type="button" class="btn btn-outline-warning text-dark btn-sm flex-fill" onclick="submitStatus('scheduled')">
+              Reset to Scheduled
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Helper to submit status update
+  function submitStatus(newStatus) {
+    document.getElementById('modalNewStatusInput').value = newStatus;
+    document.getElementById('statusUpdateForm').submit();
+  }
+
+  // Appointment Details Modal Setup
+  const apptModal = document.getElementById('apptDetailsModal');
+  if (apptModal) {
+    apptModal.addEventListener('show.bs.modal', function (event) {
+      const button = event.relatedTarget;
+      if (!button) return;
+
+      const apptId = button.getAttribute('data-id');
+      const patient = button.getAttribute('data-patient');
+      const patientId = button.getAttribute('data-patient-id');
+      const doctor = button.getAttribute('data-doctor');
+      const practice = button.getAttribute('data-practice');
+      const date = button.getAttribute('data-date');
+      const time = button.getAttribute('data-time');
+      const office = button.getAttribute('data-office');
+      const service = button.getAttribute('data-service');
+      const reason = button.getAttribute('data-reason');
+      const status = button.getAttribute('data-status');
+
+      document.getElementById('modalApptId').value = apptId;
+      document.getElementById('modalPatientName').textContent = patient;
+      document.getElementById('modalPatientId').textContent = 'Patient ID #' + patientId;
+      document.getElementById('modalDoctorName').textContent = doctor;
+      document.getElementById('modalDoctorPractice').textContent = practice;
+      document.getElementById('modalDateTime').textContent = date + ' at ' + time;
+      document.getElementById('modalServiceType').textContent = service;
+      document.getElementById('modalOffice').textContent = office;
+      document.getElementById('modalReason').textContent = reason || 'None provided';
+
+      const badge = document.getElementById('modalStatusBadge');
+      badge.textContent = status.toUpperCase();
+      badge.className = 'badge';
+      if (status === 'attended') {
+        badge.classList.add('bg-success', 'text-white');
+      } else if (status === 'no-show') {
+        badge.classList.add('bg-danger', 'text-white');
+      } else if (status === 'cancelled') {
+        badge.classList.add('bg-secondary', 'text-white');
+      } else {
+        badge.classList.add('bg-warning', 'text-dark');
+      }
+    });
+  }
+
+  // Cell click opens Walk-in modal prefilled with clicked day and 30-min slot
+  document.querySelectorAll('.calendar-day-col').forEach(cell => {
+    cell.addEventListener('click', function(e) {
+      const date = this.getAttribute('data-date');
+      const time = this.getAttribute('data-time');
+
+      document.getElementById('walkinDate').value = date;
+      const timeSelect = document.getElementById('walkinTime');
+      if (timeSelect) {
+        for (let i = 0; i < timeSelect.options.length; i++) {
+          if (timeSelect.options[i].value.startsWith(time)) {
+            timeSelect.selectedIndex = i;
+            break;
+          }
+        }
+      }
+
+      const walkinModal = new bootstrap.Modal(document.getElementById('walkinModal'));
+      walkinModal.show();
+    });
+  });
+
+  // Handle ?new_walkin=1 query param from dashboard
+  const urlParams = new URLSearchParams(window.location.search);
+  if (urlParams.get('new_walkin') === '1') {
+    const walkinModal = new bootstrap.Modal(document.getElementById('walkinModal'));
+    walkinModal.show();
+  }
+</script>
+{% endblock %}

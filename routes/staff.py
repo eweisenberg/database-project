@@ -31,6 +31,30 @@ def parse_time_short(t):
         return t.strftime("%H:%M")
     return str(t)[:5]
 
+def format_time_display(t):
+    if not t:
+        return ""
+    if isinstance(t, str):
+        try:
+            parts = t.split(":")
+            h = int(parts[0])
+            m = int(parts[1]) if len(parts) > 1 else 0
+            period = "AM" if h < 12 else "PM"
+            h_12 = 12 if h % 12 == 0 else h % 12
+            return f"{h_12}:{m:02d} {period}"
+        except Exception:
+            return t[:5]
+    if isinstance(t, timedelta):
+        tot = int(t.total_seconds())
+        h = (tot // 3600) % 24
+        m = (tot % 3600) // 60
+        period = "AM" if h < 12 else "PM"
+        h_12 = 12 if h % 12 == 0 else h % 12
+        return f"{h_12}:{m:02d} {period}"
+    if hasattr(t, "strftime"):
+        return t.strftime("%I:%M %p").lstrip("0")
+    return str(t)[:5]
+
 @staff_bp.route("/dashboard")
 @role_required("staff")
 def dashboard():
@@ -211,9 +235,12 @@ def update_appointment_status():
     new_status = request.form.get("status")
     redirect_date = request.form.get("redirect_date", "")
     redirect_office = request.form.get("redirect_office_id", "")
+    redirect_url = request.form.get("redirect_url", "")
 
     if not appointment_id or not new_status:
         flash("Invalid status update request.", "danger")
+        if redirect_url:
+            return redirect(redirect_url)
         return redirect(url_for("staff.dashboard", date=redirect_date, office_id=redirect_office))
 
     try:
@@ -235,6 +262,8 @@ def update_appointment_status():
     except Exception as e:
         flash(f"Error updating appointment status: {str(e)}", "danger")
 
+    if redirect_url:
+        return redirect(redirect_url)
     return redirect(url_for("staff.dashboard", date=redirect_date, office_id=redirect_office))
 
 @staff_bp.route("/patients")
@@ -683,7 +712,237 @@ def delete_patient(patient_id):
 @staff_bp.route("/appointments")
 @role_required("staff")
 def appointments():
-    return render_placeholder("Appointments Calendar")
+    date_param = request.args.get("date", "").strip()
+    q = request.args.get("q", "").strip()
+    doctor_filter = request.args.get("doctor_id", "").strip()
+    status_filter = request.args.get("status", "").strip()
+
+    if date_param:
+        try:
+            selected_date = datetime.strptime(date_param, "%Y-%m-%d").date()
+        except ValueError:
+            selected_date = date.today()
+    else:
+        selected_date = date.today()
+
+    # Calculate week from Sunday to Saturday (matching wireframe)
+    # Python: weekday() is Monday=0 ... Sunday=6
+    days_since_sunday = (selected_date.weekday() + 1) % 7
+    sunday = selected_date - timedelta(days=days_since_sunday)
+    saturday = sunday + timedelta(days=6)
+
+    prev_week_date = (sunday - timedelta(days=7)).strftime("%Y-%m-%d")
+    next_week_date = (sunday + timedelta(days=7)).strftime("%Y-%m-%d")
+    today_date = date.today().strftime("%Y-%m-%d")
+    selected_date_str = selected_date.strftime("%Y-%m-%d")
+
+    # Header date range: e.g. "March. 8 - 14"
+    if sunday.month == saturday.month:
+        header_date_range = f"{sunday.strftime('%B')} {sunday.day} - {saturday.day}"
+    else:
+        header_date_range = f"{sunday.strftime('%b')} {sunday.day} - {saturday.strftime('%b')} {saturday.day}"
+
+    week_num = saturday.isocalendar()[1]
+
+    week_days = []
+    for i in range(7):
+        d = sunday + timedelta(days=i)
+        week_days.append({
+            "date": d,
+            "date_str": d.strftime("%Y-%m-%d"),
+            "day_name": d.strftime("%A"),
+            "short_label": d.strftime("%b %e").replace(" 0", " "),
+            "is_today": (d == date.today())
+        })
+
+    # Standard 30-minute time slots from 08:00 to 18:00
+    time_slots = []
+    for h in range(8, 18):
+        for m in (0, 30):
+            time_short = f"{h:02d}:{m:02d}"
+            period = "AM" if h < 12 else "PM"
+            h_12 = 12 if h % 12 == 0 else h % 12
+            time_slots.append({
+                "time_short": time_short,
+                "label": time_short,
+                "label_ampm": f"{h_12}:{m:02d} {period}",
+                "value": f"{time_short}:00"
+            })
+    time_slots.append({
+        "time_short": "18:00",
+        "label": "18:00",
+        "label_ampm": "6:00 PM",
+        "value": "18:00:00"
+    })
+
+    doctors = []
+    offices = []
+    patients_list = []
+    service_types = []
+    schedule_grid = {}
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor(dictionary=True)
+
+        # 1. Doctors for filter & booking
+        cursor.execute("SELECT doctor_id, first_name, last_name, practice FROM Doctor ORDER BY last_name ASC, first_name ASC")
+        raw_docs = cursor.fetchall()
+        for d in raw_docs:
+            doctors.append({
+                "doctor_id": d["doctor_id"],
+                "name_display": format_short_doctor(d["first_name"], d["last_name"]),
+                "practice": d.get("practice") or ""
+            })
+
+        # 2. Offices for booking
+        cursor.execute("SELECT office_id, street_address FROM Office ORDER BY street_address ASC")
+        offices = cursor.fetchall()
+
+        # 3. Patients for booking
+        cursor.execute("SELECT patient_id, first_name, last_name, phone_number, email FROM Patient ORDER BY last_name ASC, first_name ASC")
+        patients_list = cursor.fetchall()
+
+        # 4. ServiceTypes for booking
+        cursor.execute("SELECT service_id, type FROM ServiceType ORDER BY type ASC")
+        service_types = cursor.fetchall()
+
+        # 5. Appointments in week range with filters
+        where_clauses = ["a.date >= %s", "a.date <= %s"]
+        params = [sunday.strftime("%Y-%m-%d"), saturday.strftime("%Y-%m-%d")]
+
+        if q:
+            where_clauses.append("(p.first_name LIKE %s OR p.last_name LIKE %s OR p.phone_number LIKE %s OR p.email LIKE %s)")
+            qlike = f"%{q}%"
+            params.extend([qlike, qlike, qlike, qlike])
+        if doctor_filter:
+            where_clauses.append("a.doctor_id = %s")
+            params.append(doctor_filter)
+        if status_filter:
+            where_clauses.append("a.status = %s")
+            params.append(status_filter)
+
+        where_sql = " AND ".join(where_clauses)
+        cursor.execute(
+            f"""
+            SELECT a.appointment_id, a.date, a.time, a.status, a.reason,
+                   p.patient_id, p.first_name AS patient_first, p.last_name AS patient_last, p.phone_number, p.email,
+                   d.doctor_id, d.first_name AS doc_first, d.last_name AS doc_last, d.practice,
+                   o.office_id, o.street_address,
+                   st.service_id, st.type AS service_type
+            FROM Appointment a
+            JOIN Patient p ON a.patient_id = p.patient_id
+            JOIN Doctor d ON a.doctor_id = d.doctor_id
+            JOIN Office o ON a.office_id = o.office_id
+            LEFT JOIN ServiceType st ON a.service_id = st.service_id
+            WHERE {where_sql}
+            ORDER BY a.date ASC, a.time ASC
+            """,
+            tuple(params)
+        )
+        raw_appts = cursor.fetchall()
+        cursor.close()
+        conn.close()
+
+        for a in raw_appts:
+            d_str = a["date"].isoformat() if hasattr(a["date"], "isoformat") else str(a["date"])
+            t_short = parse_time_short(a["time"])
+
+            key = (d_str, t_short)
+            if key not in schedule_grid:
+                schedule_grid[key] = []
+
+            schedule_grid[key].append({
+                "appointment_id": a["appointment_id"],
+                "date": d_str,
+                "date_formatted": a["date"].strftime("%b %d, %Y") if hasattr(a["date"], "strftime") else str(a["date"]),
+                "time_str": format_time_display(a["time"]),
+                "time_short": t_short,
+                "status": a["status"],
+                "reason": a.get("reason") or "Routine Consultation",
+                "patient_id": a["patient_id"],
+                "patient_name": f"{a['patient_first']} {a['patient_last']}",
+                "patient_short": format_patient_short(a["patient_first"], a["patient_last"]),
+                "patient_phone": a["phone_number"],
+                "patient_email": a["email"],
+                "doctor_id": a["doctor_id"],
+                "doctor_name": f"Dr. {a['doc_first']} {a['doc_last']}",
+                "doctor_short": format_short_doctor(a["doc_first"], a["doc_last"]),
+                "practice": a.get("practice") or "General Practice",
+                "office_id": a["office_id"],
+                "office_display": a["street_address"],
+                "service_id": a.get("service_id"),
+                "service_type": a.get("service_type") or "General Consultation"
+            })
+
+    except Exception as e:
+        flash(f"Error loading appointment calendar: {str(e)}", "danger")
+
+    return render_template(
+        "staff/appointments.html",
+        header_date_range=header_date_range,
+        week_days=week_days,
+        time_slots=time_slots,
+        schedule_grid=schedule_grid,
+        slot_options=time_slots,
+        doctors=doctors,
+        offices=offices,
+        patients=patients_list,
+        service_types=service_types,
+        selected_date_str=selected_date_str,
+        prev_week_date=prev_week_date,
+        next_week_date=next_week_date,
+        today_date=today_date,
+        current_q=q,
+        current_doctor_id=doctor_filter,
+        current_status=status_filter
+    )
+
+@staff_bp.route("/appointments/book", methods=["POST"])
+@role_required("staff")
+def book_appointment():
+    patient_id = request.form.get("patient_id")
+    doctor_id = request.form.get("doctor_id")
+    office_id = request.form.get("office_id")
+    service_id = request.form.get("service_id")
+    appt_date = request.form.get("date")
+    appt_time = request.form.get("time")
+    reason = request.form.get("reason", "").strip() or "Walk-in consultation"
+    redirect_url = request.form.get("redirect_url") or url_for("staff.appointments", date=appt_date)
+
+    if not all([patient_id, doctor_id, office_id, service_id, appt_date, appt_time]):
+        flash("Please fill in all required appointment fields.", "danger")
+        return redirect(redirect_url)
+
+    if len(appt_time) == 5:
+        appt_time = f"{appt_time}:00"
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO Appointment (date, time, reason, status, patient_id, service_id, doctor_id, office_id)
+            VALUES (%s, %s, %s, 'scheduled', %s, %s, %s, %s)
+            """,
+            (appt_date, appt_time, reason, patient_id, service_id, doctor_id, office_id)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash("Appointment successfully booked!", "success")
+    except mysql.connector.Error as err:
+        if err.errno == 1644 or getattr(err, "sqlstate", None) == "45000":
+            flash(f"Cannot book appointment: {err.msg}", "danger")
+        elif err.errno == 1062:
+            flash("This time slot is already booked for this provider. Please select another slot.", "danger")
+        else:
+            flash(f"Database error: {err.msg}", "danger")
+    except Exception as e:
+        flash(f"Error booking appointment: {str(e)}", "danger")
+
+    return redirect(redirect_url)
 
 @staff_bp.route("/practice")
 @role_required("staff")
