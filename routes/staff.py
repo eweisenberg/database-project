@@ -755,9 +755,9 @@ def appointments():
             "is_today": (d == date.today())
         })
 
-    # Standard 30-minute time slots from 08:00 to 18:00
+    # Standard 30-minute time slots from 08:00 to 17:00 (last slot is 16:30)
     time_slots = []
-    for h in range(8, 18):
+    for h in range(8, 17):
         for m in (0, 30):
             time_short = f"{h:02d}:{m:02d}"
             period = "AM" if h < 12 else "PM"
@@ -768,12 +768,6 @@ def appointments():
                 "label_ampm": f"{h_12}:{m:02d} {period}",
                 "value": f"{time_short}:00"
             })
-    time_slots.append({
-        "time_short": "18:00",
-        "label": "18:00",
-        "label_ampm": "6:00 PM",
-        "value": "18:00:00"
-    })
 
     doctors = []
     offices = []
@@ -944,7 +938,328 @@ def book_appointment():
 
     return redirect(redirect_url)
 
+def calculate_next_open_date(doctor_id, fully_booked_set):
+    check_date = date.today()
+    for _ in range(60):
+        if check_date.weekday() < 5:  # Weekdays only (Mon-Fri)
+            date_key = (doctor_id, check_date.isoformat())
+            if date_key not in fully_booked_set:
+                return check_date.strftime("%B %e").replace(" 0", " ")
+        check_date += timedelta(days=1)
+    return "Check Schedule"
+
 @staff_bp.route("/practice")
 @role_required("staff")
 def practice():
-    return render_placeholder("Practice Management")
+    office_id_param = request.args.get("office_id", type=int)
+    active_tab = request.args.get("tab", "office")
+
+    offices = []
+    current_office = None
+    office_doctors = []
+    unassigned_doctors = []
+    all_specialties = []
+    all_doctors_specialties = []
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor(dictionary=True)
+
+        # 1. Fetch all offices with zip/city/state
+        cursor.execute(
+            """
+            SELECT o.office_id, o.street_address, o.zip_code, z.city, z.state
+            FROM Office o
+            LEFT JOIN ZipCode z ON o.zip_code = z.zip_code
+            ORDER BY o.street_address ASC
+            """
+        )
+        offices = cursor.fetchall()
+
+        if offices:
+            if office_id_param:
+                for off in offices:
+                    if off["office_id"] == office_id_param:
+                        current_office = off
+                        break
+            if not current_office:
+                current_office = offices[0]
+
+        # 2. Fetch doctors for selected office (WorksAt) + Next Open date
+        if current_office:
+            cursor.execute(
+                """
+                SELECT doctor_id, date
+                FROM Appointment
+                WHERE date >= CURRENT_DATE AND status != 'cancelled'
+                GROUP BY doctor_id, date
+                HAVING COUNT(*) >= 14
+                """
+            )
+            booked_rows = cursor.fetchall()
+            fully_booked_set = set()
+            for br in booked_rows:
+                d_val = br["date"]
+                d_str = d_val.isoformat() if hasattr(d_val, "isoformat") else str(d_val)
+                fully_booked_set.add((br["doctor_id"], d_str))
+
+            cursor.execute(
+                """
+                SELECT d.doctor_id, d.first_name, d.last_name, d.practice,
+                       GROUP_CONCAT(DISTINCT s.specialty_name ORDER BY s.specialty_name SEPARATOR ', ') AS specialty_display
+                FROM Doctor d
+                JOIN WorksAt w ON d.doctor_id = w.doctor_id
+                LEFT JOIN SpecializesIn s ON d.doctor_id = s.doctor_id
+                WHERE w.office_id = %s
+                GROUP BY d.doctor_id, d.first_name, d.last_name, d.practice
+                ORDER BY d.last_name ASC, d.first_name ASC
+                """,
+                (current_office["office_id"],)
+            )
+            raw_docs = cursor.fetchall()
+            for rd in raw_docs:
+                next_open_str = calculate_next_open_date(rd["doctor_id"], fully_booked_set)
+                office_doctors.append({
+                    "doctor_id": rd["doctor_id"],
+                    "name_display": format_short_doctor(rd["first_name"], rd["last_name"]),
+                    "specialty_display": rd["specialty_display"] or rd.get("practice") or "General Medicine",
+                    "practice": rd.get("practice") or "",
+                    "next_open": next_open_str
+                })
+
+            # Unassigned doctors for this office
+            cursor.execute(
+                """
+                SELECT d.doctor_id, d.first_name, d.last_name, d.practice
+                FROM Doctor d
+                WHERE d.doctor_id NOT IN (SELECT doctor_id FROM WorksAt WHERE office_id = %s)
+                ORDER BY d.last_name ASC, d.first_name ASC
+                """,
+                (current_office["office_id"],)
+            )
+            raw_unassigned = cursor.fetchall()
+            for ud in raw_unassigned:
+                unassigned_doctors.append({
+                    "doctor_id": ud["doctor_id"],
+                    "name_display": format_short_doctor(ud["first_name"], ud["last_name"]),
+                    "practice": ud.get("practice") or ""
+                })
+
+        # 3. Doctor Specialties directory (Tab 2)
+        cursor.execute("SELECT name, description FROM Specialty ORDER BY name ASC")
+        all_specialties = cursor.fetchall()
+
+        cursor.execute(
+            """
+            SELECT d.doctor_id, d.first_name, d.last_name, d.practice,
+                   GROUP_CONCAT(DISTINCT s.specialty_name ORDER BY s.specialty_name SEPARATOR '||') AS raw_specs
+            FROM Doctor d
+            LEFT JOIN SpecializesIn s ON d.doctor_id = s.doctor_id
+            GROUP BY d.doctor_id, d.first_name, d.last_name, d.practice
+            ORDER BY d.last_name ASC, d.first_name ASC
+            """
+        )
+        raw_doc_specs = cursor.fetchall()
+        for rds in raw_doc_specs:
+            specs = [s.strip() for s in rds["raw_specs"].split("||") if s.strip()] if rds.get("raw_specs") else []
+            all_doctors_specialties.append({
+                "doctor_id": rds["doctor_id"],
+                "name_display": format_short_doctor(rds["first_name"], rds["last_name"]),
+                "practice": rds.get("practice") or "",
+                "specialties": specs
+            })
+
+        cursor.close()
+        conn.close()
+
+    except Exception as e:
+        flash(f"Error loading practice management: {str(e)}", "danger")
+
+    return render_template(
+        "staff/practice.html",
+        offices=offices,
+        current_office=current_office,
+        office_doctors=office_doctors,
+        unassigned_doctors=unassigned_doctors,
+        all_specialties=all_specialties,
+        all_doctors_specialties=all_doctors_specialties,
+        active_tab=active_tab
+    )
+
+@staff_bp.route("/practice/office/<int:office_id>/update", methods=["POST"])
+@role_required("staff")
+def update_office(office_id):
+    street_address = request.form.get("street_address", "").strip()
+    city = request.form.get("city", "").strip()
+    state = request.form.get("state", "").strip().upper()
+    zip_code = request.form.get("zip_code", "").strip()
+
+    if not all([street_address, city, state, zip_code]):
+        flash("Please fill in all address fields.", "danger")
+        return redirect(url_for("staff.practice", office_id=office_id))
+
+    if len(state) != 2:
+        flash("State must be a 2-letter abbreviation (e.g., VA).", "danger")
+        return redirect(url_for("staff.practice", office_id=office_id))
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+
+        cursor.execute(
+            "INSERT IGNORE INTO ZipCode (zip_code, city, state) VALUES (%s, %s, %s)",
+            (zip_code, city, state)
+        )
+        cursor.execute(
+            """
+            UPDATE Office
+            SET street_address = %s, zip_code = %s
+            WHERE office_id = %s
+            """,
+            (street_address, zip_code, office_id)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash("Office address updated successfully!", "success")
+    except Exception as e:
+        flash(f"Error updating office address: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", office_id=office_id))
+
+@staff_bp.route("/practice/office/<int:office_id>/assign_doctor", methods=["POST"])
+@role_required("staff")
+def assign_doctor_office(office_id):
+    doctor_id = request.form.get("doctor_id")
+    if not doctor_id:
+        flash("Please select a provider to assign.", "warning")
+        return redirect(url_for("staff.practice", office_id=office_id))
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO WorksAt (doctor_id, office_id) VALUES (%s, %s)",
+            (doctor_id, office_id)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash("Provider successfully assigned to office location!", "success")
+    except mysql.connector.Error as err:
+        if err.errno == 1062:
+            flash("Provider is already assigned to this location.", "info")
+        else:
+            flash(f"Database error: {err.msg}", "danger")
+    except Exception as e:
+        flash(f"Error assigning provider: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", office_id=office_id))
+
+@staff_bp.route("/practice/office/<int:office_id>/remove_doctor/<int:doctor_id>", methods=["POST"])
+@role_required("staff")
+def remove_doctor_office(office_id, doctor_id):
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM WorksAt WHERE doctor_id = %s AND office_id = %s",
+            (doctor_id, office_id)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash("Provider unassigned from this office location.", "info")
+    except Exception as e:
+        flash(f"Error removing provider assignment: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", office_id=office_id))
+
+@staff_bp.route("/practice/doctor/<int:doctor_id>/add_specialty", methods=["POST"])
+@role_required("staff")
+def add_doctor_specialty(doctor_id):
+    specialty_name = request.form.get("specialty_name", "").strip()
+    office_id = request.form.get("office_id", "")
+
+    if not specialty_name:
+        flash("Please select a specialty.", "warning")
+        return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT IGNORE INTO SpecializesIn (doctor_id, specialty_name) VALUES (%s, %s)",
+            (doctor_id, specialty_name)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash(f"Specialty '{specialty_name}' assigned to provider!", "success")
+    except Exception as e:
+        flash(f"Error assigning specialty: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
+
+@staff_bp.route("/practice/doctor/<int:doctor_id>/remove_specialty", methods=["POST"])
+@role_required("staff")
+def remove_doctor_specialty(doctor_id):
+    specialty_name = request.form.get("specialty_name", "").strip()
+    office_id = request.form.get("office_id", "")
+
+    if not specialty_name:
+        return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM SpecializesIn WHERE doctor_id = %s AND specialty_name = %s",
+            (doctor_id, specialty_name)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash(f"Specialty '{specialty_name}' removed from provider.", "info")
+    except Exception as e:
+        flash(f"Error removing specialty: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
+
+@staff_bp.route("/practice/specialty/new", methods=["POST"])
+@role_required("staff")
+def new_specialty():
+    name = request.form.get("name", "").strip()
+    description = request.form.get("description", "").strip() or None
+    office_id = request.form.get("office_id", "")
+
+    if not name:
+        flash("Specialty name is required.", "danger")
+        return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
+
+    try:
+        conn = get_db_connection("staff")
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO Specialty (name, description) VALUES (%s, %s)",
+            (name, description)
+        )
+        conn.commit()
+        cursor.close()
+        conn.close()
+
+        flash(f"New specialty '{name}' created successfully!", "success")
+    except mysql.connector.Error as err:
+        if err.errno == 1062:
+            flash(f"Specialty '{name}' already exists.", "warning")
+        else:
+            flash(f"Database error: {err.msg}", "danger")
+    except Exception as e:
+        flash(f"Error creating specialty: {str(e)}", "danger")
+
+    return redirect(url_for("staff.practice", tab="specialties", office_id=office_id))
