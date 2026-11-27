@@ -1,0 +1,389 @@
+{% extends "base.html" %}
+{% block title %}Patient Roster & Outreach - Health System Management{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+  <div>
+    <h2 class="fw-bold mb-1">Patients</h2>
+  </div>
+  <div>
+    <a href="{{ url_for('staff.new_patient') }}" class="btn btn-primary btn-sm px-3">
+      + Add New Patient
+    </a>
+  </div>
+</div>
+
+<!-- Tabs: Patient Directory (Wireframe Roster) & Overdue Care Outreach -->
+<ul class="nav nav-tabs mb-4" id="patientTabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link {% if active_tab != 'outreach' %}active{% endif %} fw-semibold"
+            id="directory-tab"
+            data-bs-toggle="tab"
+            data-bs-target="#directory-pane"
+            type="button"
+            role="tab"
+            aria-controls="directory-pane"
+            aria-selected="{% if active_tab != 'outreach' %}true{% else %}false{% endif %}">
+      Patient Directory
+    </button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link {% if active_tab == 'outreach' %}active{% endif %} fw-semibold"
+            id="outreach-tab"
+            data-bs-toggle="tab"
+            data-bs-target="#outreach-pane"
+            type="button"
+            role="tab"
+            aria-controls="outreach-pane"
+            aria-selected="{% if active_tab == 'outreach' %}true{% else %}false{% endif %}">
+      Overdue Care Outreach ({{ overdue_patients|length }})
+    </button>
+  </li>
+</ul>
+
+<div class="tab-content" id="patientTabsContent">
+  <!-- ======================================================== -->
+  <!-- TAB 1: PATIENT DIRECTORY (MATCHES WIREFRAME)             -->
+  <!-- ======================================================== -->
+  <div class="tab-pane fade {% if active_tab != 'outreach' %}show active{% endif %}" id="directory-pane" role="tabpanel" aria-labelledby="directory-tab">
+    <!-- Top Filter Bar: Search, Insurance dropdown, Provider dropdown -->
+    <div class="card mb-4">
+      <div class="card-body p-3">
+        <form method="GET" action="{{ url_for('staff.patients') }}" class="row g-2 align-items-center">
+          <input type="hidden" name="tab" value="directory">
+
+          <!-- Search by Name or Phone -->
+          <div class="col-md-5">
+            <div class="input-group">
+              <input type="text"
+                     name="q"
+                     class="form-control border-start-0"
+                     placeholder="Search by name, phone, or email..."
+                     value="{{ current_q }}">
+            </div>
+          </div>
+
+          <!-- Insurance Dropdown -->
+          <div class="col-md-3">
+            <select name="insurance" class="form-select" onchange="this.form.submit()">
+              <option value="">All Insurance Providers</option>
+              {% for ins in insurance_providers %}
+                <option value="{{ ins }}" {% if current_insurance == ins %}selected{% endif %}>
+                  {{ ins }}
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <!-- Provider Dropdown -->
+          <div class="col-md-3">
+            <select name="doctor_id" class="form-select" onchange="this.form.submit()">
+              <option value="">All Providers</option>
+              {% for doc in doctors %}
+                <option value="{{ doc.doctor_id }}" {% if current_doctor_id == doc.doctor_id|string %}selected{% endif %}>
+                  {{ doc.name_display }} ({{ doc.practice or 'General' }})
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <!-- Submit & Clear Buttons -->
+          <div class="col-md-1 d-flex gap-1">
+            <button type="submit" class="btn btn-primary w-100" title="Search">Go</button>
+            {% if current_q or current_insurance or current_doctor_id %}
+              <a href="{{ url_for('staff.patients') }}" class="btn btn-outline-secondary" title="Clear Filters">&times;</a>
+            {% endif %}
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Patient Directory Table -->
+    <div class="card">
+      <div class="card-body p-0">
+        {% if patients %}
+          <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+              <thead class="table-light small">
+                <tr>
+                  <th style="width: 22%;">Patient</th>
+                  <th style="width: 18%;">Phone</th>
+                  <th style="width: 18%;">Insurance</th>
+                  <th style="width: 20%;">Next Appt.</th>
+                  <th style="width: 12%;">Last Seen</th>
+                  <th style="width: 10%;" class="text-end pe-4">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for p in patients %}
+                  <tr>
+                    <td>
+                      <div class="fw-semibold text-dark">{{ p.first_name }} {{ p.last_name }}</div>
+                      <div class="small text-muted">{{ p.email }}</div>
+                    </td>
+                    <td>{{ p.phone_number }}</td>
+                    <td>
+                      {% if p.insurance %}
+                        <span class="badge bg-light text-dark border">{{ p.insurance }}</span>
+                      {% else %}
+                        <span class="text-muted small">None</span>
+                      {% endif %}
+                    </td>
+                    <td>
+                      {% if p.next_appt_str %}
+                        <span class="">{{ p.next_appt_str }}</span>
+                      {% else %}
+                        <span class="text-muted">None</span>
+                      {% endif %}
+                    </td>
+                    <td>
+                      {% if p.last_seen_str %}
+                        <span class="">{{ p.last_seen_str }}</span>
+                      {% else %}
+                        <span class="text-muted">Never</span>
+                      {% endif %}
+                    </td>
+                    <td class="text-end pe-4">
+                      <div class="btn-group btn-group-sm">
+                        <a href="{{ url_for('staff.edit_patient', patient_id=p.patient_id) }}"
+                           class="btn btn-outline-secondary" title="Edit Patient Info">
+                          Edit
+                        </a>
+                        <button type="button"
+                                class="btn btn-outline-danger delete-patient-btn"
+                                data-bs-toggle="modal"
+                                data-bs-target="#deletePatientModal"
+                                data-id="{{ p.patient_id }}"
+                                data-name="{{ p.first_name }} {{ p.last_name }}">
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Bottom Pagination & Row Counter matching Wireframe ("Showing 1 to X of Y") -->
+          <div class="p-3 border-top d-flex justify-content-between align-items-center flex-wrap gap-2 small text-muted">
+            <div>
+              Showing {{ (page - 1) * per_page + 1 }} to {{ min(page * per_page, total_patients) }} of {{ total_patients }} patients
+            </div>
+            {% if total_pages > 1 %}
+              <nav aria-label="Patient page navigation">
+                <ul class="pagination pagination-sm mb-0">
+                  <li class="page-item {% if page <= 1 %}disabled{% endif %}">
+                    <a class="page-link" href="{{ url_for('staff.patients', page=page-1, q=current_q, insurance=current_insurance, doctor_id=current_doctor_id) }}">&laquo;</a>
+                  </li>
+                  {% for pnum in range(max(1, page - 2), min(total_pages + 1, page + 3)) %}
+                    <li class="page-item {% if pnum == page %}active{% endif %}">
+                      <a class="page-link" href="{{ url_for('staff.patients', page=pnum, q=current_q, insurance=current_insurance, doctor_id=current_doctor_id) }}">{{ pnum }}</a>
+                    </li>
+                  {% endfor %}
+                  <li class="page-item {% if page >= total_pages %}disabled{% endif %}">
+                    <a class="page-link" href="{{ url_for('staff.patients', page=page+1, q=current_q, insurance=current_insurance, doctor_id=current_doctor_id) }}">&raquo;</a>
+                  </li>
+                </ul>
+              </nav>
+            {% endif %}
+          </div>
+        {% else %}
+          <div class="text-center py-5 text-muted">
+            <p class="fs-5 mb-1">No patients found</p>
+            <p class="small text-secondary mb-3">Try adjusting your search criteria or register a new patient.</p>
+            <a href="{{ url_for('staff.new_patient') }}" class="btn btn-primary btn-sm">+ Register Patient</a>
+          </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================== -->
+  <!-- TAB 2: OVERDUE CARE OUTREACH & CAMPAIGNS                 -->
+  <!-- ======================================================== -->
+  <div class="tab-pane fade {% if active_tab == 'outreach' %}show active{% endif %}" id="outreach-pane" role="tabpanel" aria-labelledby="outreach-tab">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <div>
+        <h5 class="fw-bold mb-0">Overdue Patient Recall List</h5>
+        <div class="small text-muted">Patients who have exceeded their service recall interval since their last visit.</div>
+      </div>
+      <div>
+        <!-- Milestone 2 CSV Export Button -->
+        <a href="{{ url_for('staff.export_overdue_csv') }}" class="btn btn-outline-success btn-sm px-3">
+          Export Overdue Patients (CSV)
+        </a>
+      </div>
+    </div>
+
+    {% if overdue_patients %}
+      <!-- Send Outreach Campaign Form -->
+      <form method="POST" action="{{ url_for('staff.send_outreach_campaign') }}" id="outreachForm">
+        <div class="card mb-4">
+          <div class="card-header bg-white py-3">
+            <h6 class="fw-bold mb-0 text-primary">Send Targeted Outreach Campaign</h6>
+          </div>
+          <div class="card-body p-4">
+            <div class="mb-3">
+              <label for="campaignTemplate" class="form-label fw-semibold">Message Template</label>
+              <textarea class="form-control"
+                        id="campaignTemplate"
+                        name="template"
+                        rows="3"
+                        required>Hello! Our records indicate that you are overdue for your recurring health visit. Please contact our office or book an appointment online to maintain your routine care.</textarea>
+              <div class="form-text small text-muted">This message will be recorded in Message and delivered to all checked overdue patients in Receives.</div>
+            </div>
+
+            <div class="d-flex justify-content-between align-items-center">
+              <div class="d-flex gap-2">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="selectAllBtn">Select All</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="deselectAllBtn">Deselect All</button>
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm px-4 fw-semibold" id="sendCampaignBtn">
+                Send Campaign to Selected Patients (<span id="selectedCount">{{ overdue_patients|length }}</span>)
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Overdue Patients Table -->
+        <div class="card">
+          <div class="card-body p-0">
+            <div class="table-responsive">
+              <table class="table table-hover align-middle mb-0">
+                <thead class="table-light small">
+                  <tr>
+                    <th style="width: 5%;" class="text-center">
+                      <input type="checkbox" class="form-check-input" id="masterCheckbox" checked>
+                    </th>
+                    <th style="width: 25%;">Patient</th>
+                    <th style="width: 20%;">Contact</th>
+                    <th style="width: 20%;">Service & Recall</th>
+                    <th style="width: 15%;">Last Attended</th>
+                    <th style="width: 15%;">Overdue Since</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for op in overdue_patients %}
+                    <tr>
+                      <td class="text-center">
+                        <input type="checkbox"
+                               name="patient_ids"
+                               value="{{ op.patient_id }}"
+                               class="form-check-input overdue-check"
+                               checked>
+                      </td>
+                      <td class="fw-semibold text-dark">
+                        <div>{{ op.first_name }} {{ op.last_name }}</div>
+                        <div class="small text-muted">ID: #{{ op.patient_id }}</div>
+                      </td>
+                      <td>
+                        <div>{{ op.phone_number }}</div>
+                        <div class="small text-muted">{{ op.email }}</div>
+                      </td>
+                      <td>
+                        <span class="badge bg-light text-dark border">{{ op.service_type }}</span>
+                        <div class="small text-muted mt-1">{{ op.recall_interval }} month interval</div>
+                      </td>
+                      <td class="text-secondary">{{ op.last_visit_str }}</td>
+                      <td>
+                        <span class="badge bg-danger-subtle text-danger border border-danger-subtle">
+                          {{ op.overdue_since_str }}
+                        </span>
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </form>
+    {% else %}
+      <div class="card">
+        <div class="card-body text-center py-5 text-muted">
+          <p class="fs-5 mb-1 text-success">&#10004; All Patients Up to Date</p>
+          <p class="small text-secondary mb-0">No patients are currently past their routine service recall intervals.</p>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- ================= Delete Patient Modal ================= -->
+<div class="modal fade" id="deletePatientModal" tabindex="-1" aria-labelledby="deletePatientModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <form method="POST" id="deletePatientForm" action="">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold text-danger" id="deletePatientModalLabel">Delete Patient Record</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-2">Are you sure you want to permanently delete patient <strong id="deletePatientName"></strong>?</p>
+          <p class="text-muted small mb-0">This satisfies the clinic requirement for patients leaving the practice. All associated appointment records will be removed.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-danger btn-sm">Yes, Delete Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Overdue Checkbox Management
+  const masterCheck = document.getElementById('masterCheckbox');
+  const checkboxes = document.querySelectorAll('.overdue-check');
+  const countSpan = document.getElementById('selectedCount');
+  const sendBtn = document.getElementById('sendCampaignBtn');
+
+  function updateCount() {
+    let checkedCount = 0;
+    checkboxes.forEach(cb => { if (cb.checked) checkedCount++; });
+    if (countSpan) countSpan.textContent = checkedCount;
+    if (sendBtn) sendBtn.disabled = (checkedCount === 0);
+    if (masterCheck) {
+      masterCheck.checked = (checkedCount === checkboxes.length && checkboxes.length > 0);
+    }
+  }
+
+  if (masterCheck) {
+    masterCheck.addEventListener('change', function () {
+      checkboxes.forEach(cb => { cb.checked = masterCheck.checked; });
+      updateCount();
+    });
+  }
+
+  checkboxes.forEach(cb => cb.addEventListener('change', updateCount));
+
+  const selectAllBtn = document.getElementById('selectAllBtn');
+  if (selectAllBtn) {
+    selectAllBtn.addEventListener('click', function () {
+      checkboxes.forEach(cb => { cb.checked = true; });
+      updateCount();
+    });
+  }
+
+  const deselectAllBtn = document.getElementById('deselectAllBtn');
+  if (deselectAllBtn) {
+    deselectAllBtn.addEventListener('click', function () {
+      checkboxes.forEach(cb => { cb.checked = false; });
+      updateCount();
+    });
+  }
+
+  // Delete Patient Modal Hook
+  const deleteModal = document.getElementById('deletePatientModal');
+  if (deleteModal) {
+    deleteModal.addEventListener('show.bs.modal', function (event) {
+      const btn = event.relatedTarget;
+      const pid = btn.getAttribute('data-id');
+      const pname = btn.getAttribute('data-name');
+      document.getElementById('deletePatientName').textContent = pname;
+      document.getElementById('deletePatientForm').action = `/staff/patients/${pid}/delete`;
+    });
+  }
+</script>
+{% endblock %}
