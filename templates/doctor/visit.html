@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% block title %}Visit note — {{ appt.patient_first }} {{ appt.patient_last }}{% endblock %}
+
+{% block content %}
+<style>
+  .form-label-custom {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #212529;
+    margin-bottom: 0.35rem;
+  }
+  .form-control, .form-select {
+    border-color: #333333;
+    border-radius: 4px;
+  }
+  .form-control:focus, .form-select:focus {
+    border-color: #0d6efd;
+    box-shadow: none;
+  }
+</style>
+
+<div class="py-2 mb-4">
+  <!-- Title matching Wireframe: Visit note — Jonah Linker -->
+  <h2 class="fw-bold mb-4 text-dark">
+    Visit note &mdash; {{ appt.patient_first }} {{ appt.patient_last }}
+  </h2>
+
+  <form id="visitNoteForm" method="POST" action="{{ url_for('doctor.visit_note', appointment_id=appt.appointment_id) }}">
+    <!-- Hidden appointment date to compute follow-up date dynamically -->
+    <input type="hidden" id="apptDateIso" value="{{ appt.date_iso }}">
+    <input type="hidden" name="follow_up_date" id="suggestedDateIso" value="{{ suggested_date_iso }}">
+
+    <!-- Row 1: Appointment, Visit type, Mark status -->
+    <div class="row g-3 mb-3">
+      <!-- Appointment Display -->
+      <div class="col-md-4">
+        <label class="form-label-custom">Appointment</label>
+        <input type="text" class="form-control bg-light" value="{{ appt.display_str }}" readonly>
+      </div>
+
+      <!-- Visit type -->
+      <div class="col-md-4">
+        <label class="form-label-custom">Visit type</label>
+        <select name="service_id" id="serviceTypeSelect" class="form-select">
+          <option value="">---</option>
+          {% for st in service_types %}
+            <option value="{{ st.service_id }}" data-recall="{{ st.recall_interval or 6 }}" {% if appt.service_id == st.service_id %}selected{% endif %}>
+              {{ st.type }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <!-- Mark status -->
+      <div class="col-md-4">
+        <label class="form-label-custom">Mark status</label>
+        <select name="status" class="form-select">
+          <option value="attended" {% if appt.status == 'attended' or (not appt.status or appt.status == 'scheduled') %}selected{% endif %}>Attended</option>
+          <option value="scheduled" {% if appt.status == 'scheduled' %}selected{% endif %}>Scheduled</option>
+          <option value="no-show" {% if appt.status == 'no-show' %}selected{% endif %}>No-Show</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Row 2: Diagnosis -->
+    <div class="mb-3">
+      <label class="form-label-custom">Diagnosis</label>
+      <input type="text" name="diagnosis" class="form-control" value="{{ appt.diagnosis or '' }}">
+    </div>
+
+    <!-- Row 3: Clinical notes -->
+    <div class="mb-4">
+      <label class="form-label-custom">Clinical notes</label>
+      <textarea name="clinical_notes" class="form-control" rows="6" placeholder="Assessment and plan...">{{ appt.clinical_notes or '' }}</textarea>
+    </div>
+
+    <!-- Prescriptions Section matching Wireframe -->
+    <div class="mb-4">
+      <h5 class="fw-bold text-dark mb-2">Prescriptions</h5>
+
+      <!-- Existing Prescriptions for this visit -->
+      {% if prescriptions %}
+        <div class="mb-3">
+          {% for rx in prescriptions %}
+            <div class="d-flex align-items-center gap-2 mb-2">
+              <span class="fw-bold text-dark">{{ rx.medication }}</span>
+              <span class="text-dark">{{ rx.dosage }} {{ rx.duration }}</span>
+              <button type="submit"
+                      formaction="{{ url_for('doctor.delete_visit_prescription', appointment_id=appt.appointment_id, prescription_id=rx.prescription_id) }}"
+                      formmethod="POST"
+                      class="btn btn-sm btn-link text-danger p-0 ms-1 text-decoration-none"
+                      title="Delete Prescription">
+                &#128465;
+              </button>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <!-- Add Prescription Inline Row -->
+      <div class="row g-2 align-items-center">
+        <div class="col-md-4">
+          <input type="text" name="medication" class="form-control" placeholder="Medication">
+        </div>
+        <div class="col-md-3">
+          <input type="text" name="dosage" class="form-control" placeholder="Dosage">
+        </div>
+        <div class="col-md-3">
+          <input type="text" name="duration" class="form-control" placeholder="Duration">
+        </div>
+        <div class="col-md-2">
+          <button type="submit" name="action" value="add_prescription" class="btn btn-outline-dark w-100">
+            + Add
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Follow-up interval & Suggested date Row -->
+    <div class="row g-3 mb-4">
+      <div class="col-md-6">
+        <label class="form-label-custom">Follow-up interval</label>
+        <select name="follow_up_interval" id="followUpInterval" class="form-select">
+          <option value="1" {% if recall_months == 1 %}selected{% endif %}>1 month</option>
+          <option value="3" {% if recall_months == 3 %}selected{% endif %}>3 months</option>
+          <option value="6" {% if recall_months == 6 or not recall_months %}selected{% endif %}>6 months</option>
+          <option value="12" {% if recall_months == 12 %}selected{% endif %}>1 year</option>
+        </select>
+      </div>
+
+      <div class="col-md-6">
+        <label class="form-label-custom">Suggested date</label>
+        <input type="text" id="suggestedDateDisplay" class="form-control bg-light" readonly value="{{ suggested_date_str }} · 3 slots open">
+      </div>
+    </div>
+
+    <!-- Bottom Action Buttons matching Wireframe -->
+    <div class="d-flex align-items-center flex-wrap gap-2 pt-2">
+      <button type="submit" name="action" value="save" class="btn btn-primary px-4 fw-semibold">
+        Save visit note
+      </button>
+      <button type="submit" name="action" value="save_and_book" class="btn btn-outline-dark px-4 fw-semibold">
+        Save and book follow-up
+      </button>
+      <a href="{{ url_for('doctor.patient_chart', patient_id=appt.patient_id) }}" class="btn btn-outline-dark px-4 fw-semibold">
+        Discard
+      </a>
+    </div>
+  </form>
+</div>
+
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    const intervalSelect = document.getElementById('followUpInterval');
+    const serviceTypeSelect = document.getElementById('serviceTypeSelect');
+    const suggestedDisplay = document.getElementById('suggestedDateDisplay');
+    const suggestedIso = document.getElementById('suggestedDateIso');
+    const apptDateIso = document.getElementById('apptDateIso').value;
+
+    function updateSuggestedDate(months) {
+      if (!apptDateIso) return;
+      const parts = apptDateIso.split('-');
+      const year = parseInt(parts[0], 10);
+      const month = parseInt(parts[1], 10) - 1; // 0-indexed
+      const day = parseInt(parts[2], 10);
+
+      const target = new Date(year, month, day);
+      target.setMonth(target.getMonth() + parseInt(months, 10));
+
+      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const formattedStr = `${monthNames[target.getMonth()]} ${target.getDate()}, ${target.getFullYear()} · 3 slots open`;
+
+      const yyyy = target.getFullYear();
+      const mm = String(target.getMonth() + 1).padStart(2, '0');
+      const dd = String(target.getDate()).padStart(2, '0');
+
+      suggestedDisplay.value = formattedStr;
+      suggestedIso.value = `${yyyy}-${mm}-${dd}`;
+    }
+
+    if (intervalSelect) {
+      intervalSelect.addEventListener('change', function () {
+        updateSuggestedDate(this.value);
+      });
+    }
+
+    if (serviceTypeSelect) {
+      serviceTypeSelect.addEventListener('change', function () {
+        const selectedOpt = this.options[this.selectedIndex];
+        const recall = selectedOpt.getAttribute('data-recall');
+        if (recall && intervalSelect) {
+          // Set closest option in interval select
+          let matched = false;
+          for (let opt of intervalSelect.options) {
+            if (opt.value === recall) {
+              intervalSelect.value = recall;
+              matched = true;
+              break;
+            }
+          }
+          if (matched) {
+            updateSuggestedDate(recall);
+          }
+        }
+      });
+    }
+  });
+</script>
+{% endblock %}

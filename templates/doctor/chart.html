@@ -1,0 +1,375 @@
+{% extends "base.html" %}
+{% block title %}{{ patient.first_name }} {{ patient.last_name }} - Patient Chart{% endblock %}
+
+{% block content %}
+<style>
+  .chart-header {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    padding: 1rem 1.25rem;
+    margin-bottom: 1.25rem;
+  }
+  .info-card {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    padding: 1rem;
+    height: 100%;
+  }
+  .section-box {
+    background-color: #ffffff;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    padding: 1rem 1.25rem;
+    margin-bottom: 1.25rem;
+  }
+  .med-item {
+    border-bottom: 1px solid #e9ecef;
+    padding: 0.65rem 0;
+  }
+  .med-item:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+  .med-item:first-child {
+    padding-top: 0;
+  }
+  .note-item {
+    border-bottom: 1px solid #e9ecef;
+    padding-bottom: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  .note-item:last-child {
+    border-bottom: none;
+    margin-bottom: 0;
+    padding-bottom: 0;
+  }
+</style>
+
+<!-- Top Header matching Wireframe: Jane Linker · 21 yrs · DOB mm/dd/yyyy · Patient #0000  [+ Add visit note] -->
+<div class="chart-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+  <div class="d-flex align-items-center flex-wrap gap-2 fs-5">
+    <span class="fw-bold text-dark">{{ patient.first_name }} {{ patient.last_name }}</span>
+    <span class="text-muted">·</span>
+    <span class="text-dark">{{ patient.age }} yrs</span>
+    <span class="text-muted">·</span>
+    <span class="text-dark">DOB {{ patient.dob_formatted }}</span>
+    <span class="text-muted">·</span>
+    <span class="text-secondary">Patient #{{ patient.patient_num }}</span>
+  </div>
+
+  <div>
+    {% if target_appt %}
+      <a href="{{ url_for('doctor.visit_note', appointment_id=target_appt.appointment_id) }}" class="btn btn-outline-dark btn-sm px-3 fw-semibold">
+        + Add visit note
+      </a>
+    {% else %}
+      <button class="btn btn-outline-secondary btn-sm px-3 fw-semibold" disabled title="No appointment to attach visit note">
+        + Add visit note
+      </button>
+    {% endif %}
+  </div>
+</div>
+
+<!-- 3 Info Cards: Contact, Insurance, In room now -->
+<div class="row g-3 mb-4">
+  <!-- Card 1: Contact -->
+  <div class="col-md-4">
+    <div class="info-card">
+      <div class="fw-bold text-dark mb-2">Contact</div>
+      <div class="text-dark mb-1">{{ patient.phone_number if patient.phone_number else 'No phone provided' }}</div>
+      <div class="text-muted small mb-1">{{ patient.email if patient.email else 'No email provided' }}</div>
+      <div class="text-muted small">
+        {% if patient.street_address %}
+          {{ patient.street_address }}<br>
+          {% if patient.city %}{{ patient.city }}, {{ patient.state }} {{ patient.zip_code }}{% endif %}
+        {% else %}
+          No address on file
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- Card 2: Insurance -->
+  <div class="col-md-4">
+    <div class="info-card">
+      <div class="fw-bold text-dark mb-2">Insurance</div>
+      <div class="text-dark mb-1">
+        {% if patient.insurance %}
+          <span class="fw-semibold">{{ patient.insurance }}</span>
+        {% else %}
+          <span class="text-muted">Self-pay / No insurance</span>
+        {% endif %}
+      </div>
+      <div class="text-muted small mb-1">
+        Member ID: <span class="text-dark">{{ patient.member_id if patient.member_id else 'None' }}</span>
+      </div>
+      <div class="text-muted small">
+        Emergency Contact: <span class="text-dark">{{ patient.emergency_contact if patient.emergency_contact else 'None' }}</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Card 3: In room now -->
+  <div class="col-md-4">
+    <div class="info-card">
+      <div class="fw-bold text-dark mb-2">Next Appointment</div>
+      {% if today_appt %}
+        <div class="text-dark fw-semibold mb-1">
+          {{ today_appt.time_display }} · {{ today_appt.office_display }}
+        </div>
+        <div class="small mb-1">
+          Status: 
+          {% if today_appt.status == 'attended' %}
+            <span class="badge bg-success-subtle text-success border border-success">Attended</span>
+          {% elif today_appt.status == 'scheduled' %}
+            <span class="badge bg-warning-subtle text-dark border border-warning">Scheduled</span>
+          {% elif today_appt.status == 'no-show' %}
+            <span class="badge bg-danger-subtle text-danger border border-danger">No-Show</span>
+          {% else %}
+            <span class="badge bg-light text-dark border">{{ today_appt.status|capitalize }}</span>
+          {% endif %}
+        </div>
+        {% if today_appt.reason %}
+          <div class="text-muted small text-truncate">
+            Reason: {{ today_appt.reason }}
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="text-muted small">No appointment scheduled today</div>
+        {% if target_appt and target_appt.appointment_id != (today_appt.appointment_id if today_appt else None) %}
+          <div class="text-muted small mt-2">
+            Next: {{ target_appt.date }} at {{ target_appt.time_display }}
+          </div>
+        {% endif %}
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- Reason for Visit Section -->
+<div class="mb-4">
+  <div class="fw-bold text-dark mb-2 fs-6">Reason for Visit</div>
+  <div class="section-box">
+    {% if target_appt and target_appt.reason %}
+      <div class="text-dark">{{ target_appt.reason }}</div>
+    {% elif today_appt and today_appt.reason %}
+      <div class="text-dark">{{ today_appt.reason }}</div>
+    {% else %}
+      <div class="text-muted fst-italic">Annual physical examination and routine check-up.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Medications Section with Add, Edit, Delete -->
+<div class="mb-4">
+  <div class="d-flex justify-content-between align-items-center mb-2">
+    <div class="fw-bold text-dark fs-6">Medications</div>
+    <button type="button" class="btn btn-outline-dark btn-sm px-2 py-1" data-bs-toggle="modal" data-bs-target="#addMedModal">
+      + Prescribe Medication
+    </button>
+  </div>
+
+  <div class="section-box">
+    {% if prescriptions %}
+      <div class="d-flex flex-column">
+        {% for rx in prescriptions %}
+          <div class="med-item d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <span class="fw-semibold text-dark">{{ rx.medication }}</span>
+              <span class="text-muted">·</span>
+              <span class="text-dark">{{ rx.dosage }} {{ rx.duration }}</span>
+            </div>
+            <div class="btn-group btn-group-sm">
+              <button type="button"
+                      class="btn btn-outline-secondary btn-sm py-0 px-2 edit-med-btn"
+                      data-bs-toggle="modal"
+                      data-bs-target="#editMedModal"
+                      data-id="{{ rx.prescription_id }}"
+                      data-medication="{{ rx.medication }}"
+                      data-dosage="{{ rx.dosage }}"
+                      data-duration="{{ rx.duration }}"
+                      title="Edit Prescription">
+                Edit
+              </button>
+              <button type="button"
+                      class="btn btn-outline-danger btn-sm py-0 px-2 delete-med-btn"
+                      data-bs-toggle="modal"
+                      data-bs-target="#deleteMedModal"
+                      data-id="{{ rx.prescription_id }}"
+                      data-medication="{{ rx.medication }}"
+                      title="Delete Prescription">
+                Delete
+              </button>
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="text-muted small">No medications on file. Click "+ Prescribe Medication" above to add one.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Notes Section -->
+<div class="mb-4">
+  <div class="fw-bold text-dark mb-2 fs-6">Notes</div>
+  <div class="section-box">
+    {% if notes_history %}
+      {% for n in notes_history %}
+        <div class="note-item">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+            <span class="fw-semibold text-secondary small">{{ n.date_display }} · {{ n.doctor }}</span>
+            {% if n.diagnosis %}
+              <span class="badge bg-light text-dark border">Dx: {{ n.diagnosis }}</span>
+            {% endif %}
+          </div>
+          {% if n.clinical_notes %}
+            <div class="text-dark small" style="white-space: pre-wrap;">{{ n.clinical_notes }}</div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    {% else %}
+      <div class="text-muted small">No clinical notes recorded yet for this patient.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Modal: Add Prescription -->
+<div class="modal fade" id="addMedModal" tabindex="-1" aria-labelledby="addMedModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content border">
+      <form action="{{ url_for('doctor.add_prescription', patient_id=patient.patient_id) }}" method="POST">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold" id="addMedModalLabel">Prescribe Medication</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Medication Name</label>
+            <input type="text" name="medication" class="form-control" placeholder="e.g. Lisinopril, Vitamin D3" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Dosage</label>
+            <input type="text" name="dosage" class="form-control" placeholder="e.g. 10 mg, 2000 IU" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Duration / Frequency</label>
+            <input type="text" name="duration" class="form-control" placeholder="e.g. daily, 30 days, as needed" required>
+          </div>
+          {% if all_appts %}
+            <div class="mb-3">
+              <label class="form-label small fw-semibold">Associate with Appointment</label>
+              <select name="appointment_id" class="form-select">
+                {% for a in all_appts %}
+                  <option value="{{ a.appointment_id }}" {% if target_appt and a.appointment_id == target_appt.appointment_id %}selected{% endif %}>
+                    {{ a.date }} at {{ a.time }} - {{ a.reason or 'Appointment' }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          {% endif %}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-dark">Prescribe</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Edit Prescription -->
+<div class="modal fade" id="editMedModal" tabindex="-1" aria-labelledby="editMedModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content border">
+      <form id="editMedForm" method="POST">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold" id="editMedModalLabel">Edit Prescription</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Medication Name</label>
+            <input type="text" name="medication" id="editMedName" class="form-control" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Dosage</label>
+            <input type="text" name="dosage" id="editMedDosage" class="form-control" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small fw-semibold">Duration / Frequency</label>
+            <input type="text" name="duration" id="editMedDuration" class="form-control" required>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-dark">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Delete Prescription Confirmation -->
+<div class="modal fade" id="deleteMedModal" tabindex="-1" aria-labelledby="deleteMedModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content border">
+      <form id="deleteMedForm" method="POST">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold text-danger" id="deleteMedModalLabel">Delete Prescription</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="mb-0">Are you sure you want to delete prescription for <strong id="deleteMedName"></strong>?</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-danger">Delete</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    // Edit Prescription Modal setup
+    const editMedBtns = document.querySelectorAll('.edit-med-btn');
+    const editMedForm = document.getElementById('editMedForm');
+    const editMedName = document.getElementById('editMedName');
+    const editMedDosage = document.getElementById('editMedDosage');
+    const editMedDuration = document.getElementById('editMedDuration');
+
+    editMedBtns.forEach(btn => {
+      btn.addEventListener('click', function () {
+        const id = this.getAttribute('data-id');
+        const medication = this.getAttribute('data-medication');
+        const dosage = this.getAttribute('data-dosage');
+        const duration = this.getAttribute('data-duration');
+
+        editMedForm.action = `/doctor/chart/{{ patient.patient_id }}/prescription/${id}/edit`;
+        editMedName.value = medication || '';
+        editMedDosage.value = dosage || '';
+        editMedDuration.value = duration || '';
+      });
+    });
+
+    // Delete Prescription Modal setup
+    const deleteMedBtns = document.querySelectorAll('.delete-med-btn');
+    const deleteMedForm = document.getElementById('deleteMedForm');
+    const deleteMedName = document.getElementById('deleteMedName');
+
+    deleteMedBtns.forEach(btn => {
+      btn.addEventListener('click', function () {
+        const id = this.getAttribute('data-id');
+        const medication = this.getAttribute('data-medication');
+
+        deleteMedForm.action = `/doctor/chart/{{ patient.patient_id }}/prescription/${id}/delete`;
+        deleteMedName.textContent = medication || 'this medication';
+      });
+    });
+  });
+</script>
+{% endblock %}
